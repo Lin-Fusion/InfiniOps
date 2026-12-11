@@ -12,6 +12,7 @@
 #include "base/cast.h"
 #include "base/cos.h"
 #include "base/exp.h"
+#include "base/pow.h"
 #include "base/sin.h"
 #include "base/softplus.h"
 
@@ -47,6 +48,10 @@ int main() {
   check([](float x) { return std::exp(x); }, 1e-6f);
   Softplus::Call(x, 2., 4., y);
   check(softplus, 1e-6f);
+  Pow::Call(x, 2., y);
+  check([](float x) { return x * x; }, 1e-6f);
+  Pow::Call(x, x, y);
+  check([](float x) { return std::pow(x, x); }, 1e-6f);
   Cast::Call(x, bf);
   Softplus::Call(bf, 2., 4., bf_out);
   Cast::Call(bf_out, y);
