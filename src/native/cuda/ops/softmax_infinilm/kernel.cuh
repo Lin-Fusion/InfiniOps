@@ -51,10 +51,11 @@ __device__ __forceinline__ size_t SoftmaxInfinilmRowOffset(
 
 }  // namespace
 
-template <unsigned int block_size, Device::Type kDev, typename T>
+template <unsigned int block_size, Device::Type kDev, typename T,
+          bool kRecompute = false>
 __global__ void SoftmaxInfinilmKernel(
-    T* __restrict__ out, const T* __restrict__ input,
-    const size_t* __restrict__ shape, const ptrdiff_t* __restrict__ out_strides,
+    T* out, const T* input, const size_t* __restrict__ shape,
+    const ptrdiff_t* __restrict__ out_strides,
     const ptrdiff_t* __restrict__ input_strides, size_t row_count,
     size_t dim_size, size_t ndim, size_t dim) {
   size_t row = blockIdx.x + blockIdx.y * gridDim.x;
@@ -83,14 +84,18 @@ __global__ void SoftmaxInfinilmKernel(
   }
   __syncthreads();
 
+  // Keep the numerator in FP32 until normalization, including in-place calls.
+  // Recomputing it avoids an FP32 workspace for the attention matrix.
   float thread_sum = 0.0f;
   for (size_t i = threadIdx.x; i < dim_size; i += block_size) {
     float value = Caster<kDev>::template Cast<float>(
         input[input_base + i * input_dim_stride]);
     float exp_value = expf(value - max_value);
     thread_sum += exp_value;
-    out[out_base + i * out_dim_stride] =
-        Caster<kDev>::template Cast<T>(exp_value);
+    if constexpr (!kRecompute) {
+      out[out_base + i * out_dim_stride] =
+          Caster<kDev>::template Cast<T>(exp_value);
+    }
   }
 
   float block_sum = BlockSum<block_size>(thread_sum);
@@ -101,8 +106,15 @@ __global__ void SoftmaxInfinilmKernel(
   __syncthreads();
 
   for (size_t i = threadIdx.x; i < dim_size; i += block_size) {
-    float value =
-        Caster<kDev>::template Cast<float>(out[out_base + i * out_dim_stride]);
+    float value;
+    if constexpr (kRecompute) {
+      value = expf(Caster<kDev>::template Cast<float>(
+                       input[input_base + i * input_dim_stride]) -
+                   max_value);
+    } else {
+      value = Caster<kDev>::template Cast<float>(
+          out[out_base + i * out_dim_stride]);
+    }
     out[out_base + i * out_dim_stride] =
         Caster<kDev>::template Cast<T>(value / sum_value);
   }

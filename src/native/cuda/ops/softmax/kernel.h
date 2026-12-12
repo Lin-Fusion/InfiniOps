@@ -71,6 +71,12 @@ class CudaSoftmax : public Softmax {
 
   void operator()(const Tensor input, const int64_t,
                   const std::optional<DataType>, Tensor out) const override {
+    Launch<false>(input, out);
+  }
+
+ protected:
+  template <bool recompute>
+  void Launch(const Tensor input, Tensor out) const {
     if (row_count_ == 0 || dim_size_ == 0) {
       return;
     }
@@ -89,7 +95,7 @@ class CudaSoftmax : public Softmax {
           const unsigned grid_y = static_cast<unsigned>(
               utils::CeilDiv(row_count_, static_cast<Tensor::Size>(grid_x)));
 
-          SoftmaxInfinilmKernel<kBlockSize, Backend::kDeviceType, T>
+          SoftmaxInfinilmKernel<kBlockSize, Backend::kDeviceType, T, recompute>
               <<<dim3(grid_x, grid_y), kBlockSize, 0, cuda_stream>>>(
                   reinterpret_cast<T*>(out.data()),
                   reinterpret_cast<const T*>(input.data()), d_shape_,
