@@ -70,12 +70,13 @@ class Operator<Convolution, Device::Type::kMetax>
     const auto& m = this->metadata_;
     // Match the channels-last BF16 cross-correlation used by MetaX PyTorch.
     // Retain the strided device kernel for other layouts and workspace needs.
-    if (EagerConfig::Requested(config_ptr_.get()) && !input.IsContiguous() &&
-        !bias && groups == 1 && !transposed && PackedNHWC(input) &&
-        PackedNHWC(weight) && PackedNHWC(out) && m.stride[0] <= INT_MAX &&
-        m.stride[1] <= INT_MAX && m.padding[0] <= INT_MAX &&
-        m.padding[1] <= INT_MAX && m.dilation[0] <= INT_MAX &&
-        m.dilation[1] <= INT_MAX) {
+    // A singleton input channel can be contiguous in both layouts.
+    if (EagerConfig::Requested(config_ptr_.get()) &&
+        (!input.IsContiguous() || !out.IsContiguous()) && !bias &&
+        groups == 1 && !transposed && PackedNHWC(input) && PackedNHWC(weight) &&
+        PackedNHWC(out) && m.stride[0] <= INT_MAX && m.stride[1] <= INT_MAX &&
+        m.padding[0] <= INT_MAX && m.padding[1] <= INT_MAX &&
+        m.dilation[0] <= INT_MAX && m.dilation[1] <= INT_MAX) {
       auto handle = MakeDescriptor<mcdnnHandle_t, mcdnnCreate, mcdnnDestroy>();
       Check(
           mcdnnSetStream(handle.get(), static_cast<mcStream_t>(this->stream_)));

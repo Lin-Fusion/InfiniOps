@@ -97,7 +97,8 @@ def _convolution(
 
 
 @pytest.mark.parametrize("height", [25, 400, 663])
-def test_channels_last_bfloat16_convolution(height, device):
+@pytest.mark.parametrize("channels", [1, 128])
+def test_channels_last_bfloat16_convolution(height, channels, device):
     if device != "cuda" or "MetaX" not in torch.cuda.get_device_name():
         pytest.skip("Requires the MetaX BF16 convolution provider")
 
@@ -106,8 +107,8 @@ def test_channels_last_bfloat16_convolution(height, device):
             0, 3, 1, 2
         )
 
-    x = nhwc(1, 128, height, 64)
-    weight = nhwc(32, 128, 3, 3)
+    x = nhwc(1, channels, height, 64)
+    weight = nhwc(32, channels, 3, 3)
     expected = torch.nn.functional.conv2d(x, weight, stride=2, padding=1)
     out = torch.empty_like(expected, memory_format=torch.channels_last)
     actual = _convolution(
