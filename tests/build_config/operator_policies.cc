@@ -30,6 +30,14 @@ void CheckPolicy(Mode mode) {
   assert(equal(key(defaults, 42), key(Config::Automatic(), 42)));
   assert(equal(key(requested, 42), key(*clone, 42)));
   assert(!equal(key(defaults, 42), key(*clone, 42)));
+  struct Unsupported : Config {
+    bool requires_config_aware_provider() const override { return true; }
+  };
+  try {
+    key(Unsupported{}, 42);
+    assert(false);
+  } catch (const std::invalid_argument&) {
+  }
   try {
     Policy invalid{static_cast<Mode>(-1)};
     assert(false);

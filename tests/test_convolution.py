@@ -12,6 +12,21 @@ _TEST_CASES = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _reference_precision(device):
+    # The test harness enables TF32. Match the FP32 accumulator of CudaConv
+    # when computing reference results with PyTorch on MetaX.
+    if device != "cuda" or not getattr(torch.version, "maca", None):
+        yield
+        return
+    previous = torch.backends.fp32_precision
+    try:
+        torch.backends.fp32_precision = "ieee"
+        yield
+    finally:
+        torch.backends.fp32_precision = previous
+
+
 @pytest.mark.auto_act_and_assert
 @pytest.mark.parametrize("input_shape, weight_shape, groups", _TEST_CASES)
 @pytest.mark.parametrize("has_bias", (False, True))
@@ -149,4 +164,9 @@ def test_metax_convolution_layouts(device, batch, cin, cout, kernel, stride):
                 _convolution(*args, algorithm="implicit_precomp_gemm")
         else:
             _convolution(*args, algorithm="implicit_precomp_gemm")
-            torch.testing.assert_close(out, expected, rtol=0.016, atol=0.005)
+            # MCDNN can split the channel reduction into BF16 partial sums.
+            # Compare the requested algorithm with the same BF16 device layout.
+            reference = torch.nn.functional.conv2d(a, b, stride=stride, padding=pad)
+            torch.testing.assert_close(out, reference, rtol=0, atol=0)
+            error = (out.float() - expected.float()).norm()
+            assert error <= torch.finfo(x.dtype).eps * expected.float().norm()
