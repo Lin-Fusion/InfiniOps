@@ -48,6 +48,7 @@ struct Layout {
     return offset;
   }
 
+  template <Device::Type kDev>
   __device__ std::size_t OtherOffset(const std::size_t* coordinates,
                                      std::size_t contraction_index) const {
     std::size_t offset =
@@ -55,7 +56,14 @@ struct Layout {
     std::size_t coordinate = 0;
 
     if (result_rank == 2 || other_rank > 1) {
-      coordinate = coordinates[batch_rank + result_rank - 1];
+      // On MetaX the dynamic lookup in the local coordinate array can
+      // select column zero for every block. The RHS column is always
+      // the innermost output index, including vector-matrix products.
+      if constexpr (kDev == Device::Type::kMetax) {
+        coordinate = blockIdx.x % out_shape[out_rank - 1];
+      } else {
+        coordinate = coordinates[batch_rank + result_rank - 1];
+      }
       offset += coordinate * other_strides[other_rank - 1];
       offset += contraction_index * other_strides[other_rank - 2];
     } else {
@@ -118,7 +126,7 @@ __global__ void MatmulKernel(T* __restrict__ out, const T* __restrict__ input,
     const auto input_value = Caster<kDev>::template Cast<float>(
         input[layout.InputOffset(coordinates, contraction_index)]);
     const auto other_value = Caster<kDev>::template Cast<float>(
-        other[layout.OtherOffset(coordinates, contraction_index)]);
+        other[layout.OtherOffset<kDev>(coordinates, contraction_index)]);
     sum += input_value * other_value;
   }
 

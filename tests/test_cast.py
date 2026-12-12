@@ -205,3 +205,19 @@ def test_encoder_cast_nondefault_stream(device):
         stream.synchronize()
 
     torch.testing.assert_close(out, x.float())
+
+
+@pytest.mark.smoke
+def test_metax_cast_padded_rows(device):
+    if device != "cuda" or not getattr(torch.version, "maca", None):
+        pytest.skip("requires MetaX")
+    source = torch.arange(60, device=device, dtype=torch.float32).reshape(3, 4, 5)
+    backing = torch.full((3, 4, 8), -1, dtype=torch.bfloat16, device=device)
+    x, y = source[..., ::2], backing[..., 1:7:2]
+    infini.ops.cast(x, y, stream=get_stream(x.device))
+    expected = torch.full_like(backing, -1)
+    expected[..., 1:7:2] = x.bfloat16()
+    assert torch.equal(backing, expected)
+    overlap = backing.as_strided(x.shape, (8, 1, 1))
+    with pytest.raises((ValueError, RuntimeError)):
+        infini.ops.cast(x, overlap, stream=get_stream(x.device))

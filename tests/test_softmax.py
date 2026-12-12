@@ -101,3 +101,16 @@ def _torch_softmax(input, dim, dtype, out, *, implementation_index):
     out.copy_(torch.softmax(input, dim=dim, dtype=dtype))
 
     return out
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("length", [32, 33, 50, 64, 65, 256, 512, 513])
+def test_metax_bf16_masked_rows(device, length):
+    if device != "cuda" or not getattr(torch.version, "maca", None):
+        pytest.skip("requires MetaX")
+    values = torch.arange(64 * length, device=device, dtype=torch.float32)
+    x = ((values % 23) / 4).reshape(64, length).bfloat16()
+    x[:, 1::5] = -torch.inf
+    ref = torch.softmax(x, dim=-1, dtype=torch.float32).bfloat16()
+    _softmax(x, -1, None, x, implementation_index=0)
+    assert torch.equal(x, ref)

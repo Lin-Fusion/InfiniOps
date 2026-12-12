@@ -70,3 +70,21 @@ def _torch_matmul(a, b, c):
     c.copy_(result)
 
     return c
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_metax_matmul_rhs_columns(device, dtype):
+    if device != "cuda" or not getattr(torch.version, "maca", None):
+        pytest.skip("requires MetaX")
+    # Distinct columns and a non-unit column stride expose repeated column zero.
+    lhs = torch.eye(4, device=device, dtype=dtype)
+    rhs = (
+        torch.arange(104, device=device, dtype=torch.float32)
+        .to(dtype)
+        .reshape(2, 13, 4)
+        .transpose(1, 2)
+    )
+    out = torch.empty((2, 4, 13), device=device, dtype=dtype)
+    _matmul(lhs, rhs, out)
+    assert torch.equal(out, rhs)
