@@ -1,10 +1,8 @@
+import infini.ops
 import pytest
 import torch
 
-import infini.ops
-
 from tests.utils import Payload, empty_strided, get_stream, randn_strided
-
 
 _CASES = (
     ((4, 4), None, None, 0, False),
@@ -50,6 +48,38 @@ def test_softmax(
         rtol=rtol,
         atol=atol,
     )
+
+
+@pytest.mark.auto_act_and_assert
+@pytest.mark.parametrize("repeats", [1, 512])
+@pytest.mark.parametrize("inplace", [False, True])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_softmax_metax_fp32_normalization(
+    repeats, inplace, dtype, device, implementation_index
+):
+    if device != "cuda" or not getattr(torch.version, "maca", None):
+        pytest.skip("requires MetaX")
+
+    # Rounding exp(-1) before division changes the BF16 probability.
+    row = torch.tensor([0, -1, -2, -3, -torch.inf], dtype=dtype, device=device)
+    input = row.repeat(2, repeats)
+    out = input if inplace else torch.empty_like(input)
+
+    return Payload(
+        _softmax,
+        _fp32_softmax,
+        (input, -1, None, out),
+        {"implementation_index": implementation_index},
+        rtol=0,
+        atol=0,
+    )
+
+
+def _fp32_softmax(input, dim, dtype, out, *, implementation_index):
+    del dtype, implementation_index
+    out.copy_(torch.softmax(input, dim=dim, dtype=torch.float32))
+
+    return out
 
 
 def _softmax(input, dim, dtype, out, *, implementation_index):
