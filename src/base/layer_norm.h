@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 
+#include "eager_config.h"
 #include "operator.h"
 
 namespace infini::ops {
@@ -34,6 +35,9 @@ class LayerNorm : public Operator<LayerNorm> {
   Device device_;
   float eps_;
 };
+
+template <>
+struct CacheKeyBuilder<LayerNorm> : EagerCacheKeyBuilder {};
 
 }  // namespace infini::ops
 

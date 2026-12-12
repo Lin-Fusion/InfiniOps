@@ -1366,3 +1366,11 @@ def test_w4_public_api_selection_is_explicit(tmp_path):
         module._select_ops_from_config(
             {}, {name: {"headers": None, "implementations": (0,)}}, "ops.json"
         )
+
+
+@pytest.mark.parametrize("name", ["layer_norm", "rms_norm", "softmax", "convolution"])
+def test_eager_config_is_opt_in(name):
+    module = _load_generator_module()
+    binding = module._generate_pybind11(module._OperatorExtractor()(name))
+    assert 'py::arg("eager") = false' in binding
+    assert "EagerConfig config(eager);" in binding

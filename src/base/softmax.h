@@ -3,6 +3,7 @@
 
 #include <optional>
 
+#include "eager_config.h"
 #include "operator.h"
 
 namespace infini::ops {
@@ -53,6 +54,9 @@ class Softmax : public Operator<Softmax> {
 
   int device_index_{0};
 };
+
+template <>
+struct CacheKeyBuilder<Softmax> : EagerCacheKeyBuilder {};
 
 }  // namespace infini::ops
 

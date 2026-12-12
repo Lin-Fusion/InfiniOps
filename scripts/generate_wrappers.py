@@ -843,11 +843,16 @@ def _generate_pybind11(operator):
                 call_args = _generate_arguments(
                     call, first_tensor_arg, converted_first_tensor_name
                 )
+            config_decl = "Config config"
             extra_params = ""
             extra_config_init = ""
             extra_pybind = ""
+            if op_name in {"layer_norm", "rms_norm", "softmax", "convolution"}:
+                extra_params = ", bool eager"
+                extra_pybind = ', py::arg("eager") = false'
+                config_decl = "EagerConfig config(eager)"
             if supports_triton_config:
-                extra_params = ", std::optional<py::dict> config_dict"
+                extra_params += ", std::optional<py::dict> config_dict"
                 extra_config_init = (
                     "    std::unique_ptr<Config> triton_config_ptr;\n"
                     "    if (config_dict.has_value()) {\n"
@@ -859,7 +864,7 @@ def _generate_pybind11(operator):
                     "      }\n"
                     "    }\n"
                 )
-                extra_pybind = ', py::arg("config") = py::none()'
+                extra_pybind += ', py::arg("config") = py::none()'
 
             params = (
                 f"{call_params}, std::uintptr_t stream, "
@@ -893,7 +898,7 @@ def _generate_pybind11(operator):
                 f"      handle.set_stream(reinterpret_cast<void*>(stream));\n"
                 f"    }}\n"
                 f"{first_tensor_conversion}"
-                f"    Config config;\n"
+                f"    {config_decl};\n"
                 f"    if (implementation_index.has_value()) {{\n"
                 f"      config.set_implementation_index(*implementation_index);\n"
                 f"    }} else if (!TuningManager::Instance().IsEnabled()) {{\n"

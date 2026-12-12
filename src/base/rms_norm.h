@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <vector>
 
+#include "eager_config.h"
 #include "operator.h"
 #include "tensor.h"
 
@@ -83,6 +84,9 @@ class RmsNorm : public Operator<RmsNorm> {
 
   Tensor::Size nhead_{1};
 };
+
+template <>
+struct CacheKeyBuilder<RmsNorm> : EagerCacheKeyBuilder {};
 
 }  // namespace infini::ops
 

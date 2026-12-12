@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "common/op_utils/conv.h"
+#include "eager_config.h"
 
 namespace infini::ops {
 
@@ -75,6 +76,9 @@ class Convolution : public Operator<Convolution> {
     }
   }
 };
+
+template <>
+struct CacheKeyBuilder<Convolution> : EagerCacheKeyBuilder {};
 
 }  // namespace infini::ops
 
