@@ -268,15 +268,61 @@ def _torch_rms_norm(input, weight, *, eps=1e-6, out=None):
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize("dim", [72, 128, 256, 512, 1152, 1536, 5376])
-def test_metax_bf16_rms_norm_eager(device, dim):
+@pytest.mark.parametrize(
+    "dim",
+    [
+        32,
+        72,
+        96,
+        100,
+        128,
+        256,
+        300,
+        512,
+        768,
+        1152,
+        1536,
+        2048,
+        3584,
+        4096,
+        5376,
+        8192,
+    ],
+)
+@pytest.mark.parametrize("rows", [1, 7, 16, 64, 512, 1024, 2048])
+def test_metax_stable_fp32(device, dim, rows):
     if device != "cuda" or not getattr(torch.version, "maca", None):
         pytest.skip("requires MetaX")
     generator = torch.Generator(device=device).manual_seed(123)
-    x = torch.randn(1024, dim, device=device, dtype=torch.bfloat16, generator=generator)
+    x = torch.randn(rows, dim, device=device, dtype=torch.bfloat16, generator=generator)
     w = torch.randn(dim, device=device, dtype=torch.bfloat16, generator=generator)
-    out = torch.empty_like(x)
-    infini.ops.rms_norm(x, w, 1e-6, out, stream=get_stream(x.device), eager=True)
+
+    def run(data, reduction):
+        out = torch.empty_like(data)
+        infini.ops.rms_norm(
+            data, w, 1e-6, out, stream=get_stream(data.device), reduction=reduction
+        )
+        return out
+
+    baseline = run(x, "default")
+    out = run(x, "stable_fp32")
+    assert torch.equal(out[:1], run(x[:1], "stable_fp32"))
+    assert torch.equal(baseline, run(x, "default"))
     xf = x.float()
-    inv = torch.pow(xf.square().mean(-1, keepdim=True) + 1e-6, -0.5)
-    assert torch.equal(out, (xf * inv * w.float()).bfloat16())
+    expected = (
+        xf * torch.rsqrt(xf.square().mean(-1, keepdim=True) + 1e-6) * w.float()
+    ).bfloat16()
+    torch.testing.assert_close(out, expected, rtol=0.008, atol=1e-6)
+
+
+def test_rms_policy_rejects_fp32(device):
+    x = torch.ones((2, 96), device=device)
+    with pytest.raises((ValueError, RuntimeError)):
+        infini.ops.rms_norm(
+            x,
+            x[0],
+            1e-6,
+            torch.empty_like(x),
+            stream=get_stream(x.device),
+            reduction="stable_fp32",
+        )

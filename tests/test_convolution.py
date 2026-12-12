@@ -76,7 +76,7 @@ def _convolution(
     groups,
     out,
     *,
-    eager=False,
+    algorithm="default",
 ):
     infini.ops.convolution(
         input,
@@ -90,7 +90,7 @@ def _convolution(
         groups,
         out,
         stream=get_stream(input.device),
-        eager=eager,
+        algorithm=algorithm,
     )
 
     return out
@@ -112,6 +112,41 @@ def test_channels_last_bfloat16_convolution(height, channels, device):
     expected = torch.nn.functional.conv2d(x, weight, stride=2, padding=1)
     out = torch.empty_like(expected, memory_format=torch.channels_last)
     actual = _convolution(
-        x, weight, None, (2, 2), (1, 1), (1, 1), (0, 0), 1, out, eager=True
+        x,
+        weight,
+        None,
+        (2, 2),
+        (1, 1),
+        (1, 1),
+        (0, 0),
+        1,
+        out,
+        algorithm="implicit_precomp_gemm",
     )
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("batch,cin,cout", [(1, 3, 64), (2, 64, 128), (3, 128, 32)])
+@pytest.mark.parametrize("kernel", [1, 3, 5])
+@pytest.mark.parametrize("stride", [1, 2])
+def test_metax_convolution_layouts(device, batch, cin, cout, kernel, stride):
+    if device != "cuda" or not getattr(torch.version, "maca", None):
+        pytest.skip("requires MetaX")
+    x = torch.randn(batch, cin, 17, 19, device=device, dtype=torch.bfloat16)
+    w = torch.randn(cout, cin, kernel, kernel, device=device, dtype=x.dtype)
+    pad = kernel // 2
+    expected = torch.nn.functional.conv2d(
+        x.float(), w.float(), stride=stride, padding=pad
+    ).bfloat16()
+    for layout in (torch.contiguous_format, torch.channels_last):
+        a, b = (t.contiguous(memory_format=layout) for t in (x, w))
+        out = torch.empty_like(expected, memory_format=layout)
+        args = (a, b, None, (stride,) * 2, (pad,) * 2, (1, 1), (0, 0), 1, out)
+        _convolution(*args)
+        torch.testing.assert_close(out, expected, rtol=0.016, atol=0.005)
+        if layout == torch.contiguous_format:
+            with pytest.raises((ValueError, RuntimeError)):
+                _convolution(*args, algorithm="implicit_precomp_gemm")
+        else:
+            _convolution(*args, algorithm="implicit_precomp_gemm")
+            torch.testing.assert_close(out, expected, rtol=0.016, atol=0.005)

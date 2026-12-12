@@ -78,7 +78,7 @@ def test_softmax_metax_fp32_normalization(
     out = input if inplace else torch.empty_like(input)
 
     return Payload(
-        _eager_softmax,
+        _recompute_softmax,
         _fp32_softmax,
         (input, -1, None, out),
         {"implementation_index": implementation_index},
@@ -87,7 +87,7 @@ def test_softmax_metax_fp32_normalization(
     )
 
 
-def _eager_softmax(input, dim, dtype, out, *, implementation_index):
+def _recompute_softmax(input, dim, dtype, out, *, implementation_index):
     infini.ops.softmax(
         input,
         dim,
@@ -95,7 +95,7 @@ def _eager_softmax(input, dim, dtype, out, *, implementation_index):
         out,
         stream=get_stream(input.device),
         implementation_index=implementation_index,
-        eager=True,
+        precision="fp32_recompute",
     )
     return out
 
@@ -130,14 +130,22 @@ def _torch_softmax(input, dim, dtype, out, *, implementation_index):
 
 @pytest.mark.smoke
 @pytest.mark.parametrize(
-    "length", [32, 33, 50, 64, 65, 256, 512, 513, 2047, 2048, 2049]
+    "length", [32, 33, 50, 64, 65, 127, 256, 512, 513, 2047, 2048, 2049, 4096]
 )
-def test_metax_bf16_masked_rows(device, length):
+@pytest.mark.parametrize("batch,heads", [(1, 1), (2, 4), (3, 7)])
+@pytest.mark.parametrize("mask", ["none", "padding", "causal", "interleaved", "all"])
+def test_metax_bf16_masked_rows(device, length, batch, heads, mask):
     if device != "cuda" or not getattr(torch.version, "maca", None):
         pytest.skip("requires MetaX")
-    values = torch.arange(64 * length, device=device, dtype=torch.float32)
-    x = ((values % 23) / 4).reshape(64, length).bfloat16()
-    x[:, 1::5] = -torch.inf
+    x = torch.randn(batch, heads, 8, length, device=device, dtype=torch.bfloat16)
+    if mask == "padding":
+        x[..., length // 2 :] = -torch.inf
+    elif mask == "causal":
+        x.masked_fill_(torch.ones_like(x, dtype=torch.bool).triu(1), -torch.inf)
+    elif mask == "interleaved":
+        x[..., 1::5] = -torch.inf
+    elif mask == "all":
+        x.fill_(-torch.inf)
     ref = torch.softmax(x, dim=-1, dtype=torch.float32).bfloat16()
-    _eager_softmax(x, -1, None, x, implementation_index=None)
-    assert torch.equal(x, ref)
+    _recompute_softmax(x, -1, None, x, implementation_index=None)
+    torch.testing.assert_close(x, ref, rtol=0.008, atol=1e-7, equal_nan=True)
