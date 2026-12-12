@@ -196,6 +196,34 @@ class CudaLayerNorm : public LayerNorm {
   void operator()(const Tensor input, const Tensor weight,
                   const std::optional<Tensor> bias, float eps,
                   Tensor out) const override {
+    ValidateCall(input, weight, bias, eps, out);
+    if (!rows_) return;
+
+    auto stream = static_cast<typename Backend::Stream>(stream_ ? stream_ : 0);
+    switch (input_meta_.dtype()) {
+      case DataType::kFloat16:
+        LaunchKernel<TypeMapType<Backend::kDeviceType, DataType::kFloat16>>(
+            input, weight, bias, out, stream);
+        break;
+      case DataType::kBFloat16:
+        LaunchKernel<TypeMapType<Backend::kDeviceType, DataType::kBFloat16>>(
+            input, weight, bias, out, stream);
+        break;
+      case DataType::kFloat32:
+        LaunchKernel<TypeMapType<Backend::kDeviceType, DataType::kFloat32>>(
+            input, weight, bias, out, stream);
+        break;
+      default:
+        throw std::invalid_argument("CUDA LayerNorm unsupported dtype");
+    }
+  }
+
+ protected:
+  const CudaLayerNormLayout& layout() const { return layout_; }
+  std::size_t rows() const { return rows_; }
+
+  void ValidateCall(Tensor input, Tensor weight, std::optional<Tensor> bias,
+                    float eps, Tensor out) const {
     using namespace cuda_layer_norm_detail;
     if (!std::equal_to<Tensor>{}(input, input_meta_) ||
         !std::equal_to<Tensor>{}(weight, weight_meta_) ||
@@ -216,25 +244,6 @@ class CudaLayerNorm : public LayerNorm {
          !(input.data() == out.data() && exact_inplace_layout_))) {
       throw std::invalid_argument(
           "CUDA LayerNorm current device or alias changed after Make");
-    }
-    if (!rows_) return;
-
-    auto stream = static_cast<typename Backend::Stream>(stream_ ? stream_ : 0);
-    switch (input_meta_.dtype()) {
-      case DataType::kFloat16:
-        LaunchKernel<TypeMapType<Backend::kDeviceType, DataType::kFloat16>>(
-            input, weight, bias, out, stream);
-        break;
-      case DataType::kBFloat16:
-        LaunchKernel<TypeMapType<Backend::kDeviceType, DataType::kBFloat16>>(
-            input, weight, bias, out, stream);
-        break;
-      case DataType::kFloat32:
-        LaunchKernel<TypeMapType<Backend::kDeviceType, DataType::kFloat32>>(
-            input, weight, bias, out, stream);
-        break;
-      default:
-        throw std::invalid_argument("CUDA LayerNorm unsupported dtype");
     }
   }
 

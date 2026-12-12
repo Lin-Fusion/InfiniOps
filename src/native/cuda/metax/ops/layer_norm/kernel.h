@@ -1,8 +1,6 @@
 #ifndef INFINI_OPS_METAX_LAYER_NORM_KERNEL_H_
 #define INFINI_OPS_METAX_LAYER_NORM_KERNEL_H_
 
-#include <utility>
-
 #include "native/cuda/metax/caster.cuh"
 #include "native/cuda/metax/runtime_.h"
 #include "native/cuda/ops/layer_norm/kernel.h"
@@ -107,38 +105,16 @@ class Operator<LayerNorm, Device::Type::kMetax, 0>
         LayerNormConfig::Reduction::Default) {
       return Base::operator()(input, weight, bias, eps, out);
     }
-    if (!std::equal_to<Tensor>{}(input, input_meta_) ||
-        !std::equal_to<Tensor>{}(weight, weight_meta_) ||
-        !std::equal_to<Tensor>{}(out, out_meta_) ||
-        bias.has_value() != bias_meta_.has_value() ||
-        (bias && !std::equal_to<Tensor>{}(*bias, *bias_meta_)) ||
-        std::memcmp(&eps, &eps_, sizeof(eps)) ||
-        !Base::supports(input, weight, bias, eps, out)) {
-      throw std::invalid_argument(
-          "LayerNorm metadata, device or alias changed after Make");
-    }
-    CudaLayerNormLayout layout{};
-    std::size_t rows = 1;
-    layout.rank = static_cast<unsigned>(input.ndim());
-    layout.dim = input.size(-1);
-    layout.weight_stride = static_cast<std::size_t>(weight.stride(0));
-    layout.bias_stride = bias ? static_cast<std::size_t>(bias->stride(0)) : 0;
-    for (std::size_t i = 0; i < input.ndim(); ++i) {
-      layout.shape[i] = input.shape()[i];
-      layout.input_strides[i] = static_cast<std::size_t>(input.strides()[i]);
-      layout.out_strides[i] = static_cast<std::size_t>(out.strides()[i]);
-      if (i + 1 < input.ndim()) rows *= input.shape()[i];
-    }
-
-    if (!rows) return;
+    ValidateCall(input, weight, bias, eps, out);
+    if (!rows()) return;
     using T = TypeMapType<Device::Type::kMetax, DataType::kBFloat16>;
     MetaxWelfordKernel<64, Device::Type::kMetax, T>
-        <<<static_cast<unsigned>(rows), 64, 0,
+        <<<static_cast<unsigned>(rows()), 64, 0,
            static_cast<mcStream_t>(stream_)>>>(
             static_cast<const T*>(input.data()),
             static_cast<const T*>(weight.data()),
             bias ? static_cast<const T*>(bias->data()) : nullptr,
-            static_cast<T*>(out.data()), layout, eps);
+            static_cast<T*>(out.data()), layout(), eps);
   }
 };
 

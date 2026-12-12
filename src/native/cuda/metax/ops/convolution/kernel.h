@@ -34,7 +34,9 @@ class Operator<Convolution, Device::Type::kMetax>
   }
 
   static bool PackedNHWC(const Tensor& t) {
-    if (t.ndim() != 4 || t.dtype() != DataType::kBFloat16) return false;
+    if (t.ndim() != 4 || t.strides().size() != 4 ||
+        t.dtype() != DataType::kBFloat16)
+      return false;
     int64_t stride = 1;
     for (int i : {1, 3, 2, 0}) {
       const auto n = t.shape()[i];
@@ -56,43 +58,20 @@ class Operator<Convolution, Device::Type::kMetax>
     return desc;
   }
 
-  // Query the same descriptors for CanMake and execution. No implicit
-  // substitution when the vendor algorithm needs workspace.
-  static bool ImplicitPrecomp(Tensor input, Tensor weight, Tensor out,
-                              const std::vector<int64_t>& stride,
-                              const std::vector<int64_t>& padding,
-                              const std::vector<int64_t>& dilation,
-                              void* stream, bool execute) {
-    auto handle = MakeDescriptor<mcdnnHandle_t, mcdnnCreate, mcdnnDestroy>();
-    Check(mcdnnSetStream(handle.get(), static_cast<mcStream_t>(stream)));
-    auto x = TensorDescriptor(input);
-    auto y = TensorDescriptor(out);
-    auto w =
-        MakeDescriptor<mcdnnFilterDescriptor_t, mcdnnCreateFilterDescriptor,
-                       mcdnnDestroyFilterDescriptor>();
-    const auto& s = weight.shape();
-    Check(mcdnnSetFilter4dDescriptor(w.get(), MCDNN_DATA_BFLOAT16,
-                                     MCDNN_TENSOR_NHWC, s[0], s[1], s[2],
-                                     s[3]));
-    auto conv = MakeDescriptor<mcdnnConvolutionDescriptor_t,
-                               mcdnnCreateConvolutionDescriptor,
-                               mcdnnDestroyConvolutionDescriptor>();
-    Check(mcdnnSetConvolution2dDescriptor(
-        conv.get(), padding[0], padding[1], stride[0], stride[1], dilation[0],
-        dilation[1], MCDNN_CROSS_CORRELATION, MCDNN_DATA_FLOAT));
-    constexpr auto algo = MCDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM;
-    size_t bytes = 0;
-    auto status = mcdnnGetConvolutionForwardWorkspaceSize(
-        handle.get(), x.get(), w.get(), conv.get(), y.get(), algo, &bytes);
-    if (status != MCDNN_STATUS_SUCCESS || bytes != 0) return false;
-    if (execute) {
-      const float alpha = 1.f, beta = 0.f;
-      Check(mcdnnConvolutionForward(handle.get(), &alpha, x.get(), input.data(),
-                                    w.get(), weight.data(), conv.get(), algo,
-                                    nullptr, 0, &beta, y.get(), out.data()));
-    }
-    return true;
-  }
+  template <typename T, auto Destroy>
+  using Descriptor =
+      std::unique_ptr<std::remove_pointer_t<T>, decltype(Destroy)>;
+
+  static constexpr auto kAlgorithm =
+      MCDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM;
+  Descriptor<mcdnnHandle_t, mcdnnDestroy> handle_{nullptr, mcdnnDestroy};
+  Descriptor<mcdnnTensorDescriptor_t, mcdnnDestroyTensorDescriptor> x_{
+      nullptr, mcdnnDestroyTensorDescriptor},
+      y_{nullptr, mcdnnDestroyTensorDescriptor};
+  Descriptor<mcdnnFilterDescriptor_t, mcdnnDestroyFilterDescriptor> w_{
+      nullptr, mcdnnDestroyFilterDescriptor};
+  Descriptor<mcdnnConvolutionDescriptor_t, mcdnnDestroyConvolutionDescriptor>
+      conv_{nullptr, mcdnnDestroyConvolutionDescriptor};
 
  public:
   using Base::Base;
@@ -129,8 +108,42 @@ class Operator<Convolution, Device::Type::kMetax>
           extent / stride[i] + 1 != static_cast<int64_t>(out.size(i + 2)))
         return false;
     }
-    return ImplicitPrecomp(input, weight, out, stride, padding, dilation,
-                           nullptr, false);
+    return true;
+  }
+
+  Operator(const Config& config, Tensor input, Tensor weight,
+           std::optional<Tensor> bias, const std::vector<int64_t>& stride,
+           const std::vector<int64_t>& padding,
+           const std::vector<int64_t>& dilation, bool transposed,
+           const std::vector<int64_t>& output_padding, int64_t groups,
+           Tensor out)
+      : Base(input, weight, bias, stride, padding, dilation, transposed,
+             output_padding, groups, out) {
+    if (!config.requires_config_aware_provider()) return;
+
+    // CanMake only checks metadata. Vendor failures during Make are fatal.
+    handle_ = MakeDescriptor<mcdnnHandle_t, mcdnnCreate, mcdnnDestroy>();
+    x_ = TensorDescriptor(input);
+    y_ = TensorDescriptor(out);
+    w_ = MakeDescriptor<mcdnnFilterDescriptor_t, mcdnnCreateFilterDescriptor,
+                        mcdnnDestroyFilterDescriptor>();
+    const auto& s = weight.shape();
+    Check(mcdnnSetFilter4dDescriptor(w_.get(), MCDNN_DATA_BFLOAT16,
+                                     MCDNN_TENSOR_NHWC, s[0], s[1], s[2],
+                                     s[3]));
+    conv_ = MakeDescriptor<mcdnnConvolutionDescriptor_t,
+                           mcdnnCreateConvolutionDescriptor,
+                           mcdnnDestroyConvolutionDescriptor>();
+    Check(mcdnnSetConvolution2dDescriptor(
+        conv_.get(), padding[0], padding[1], stride[0], stride[1], dilation[0],
+        dilation[1], MCDNN_CROSS_CORRELATION, MCDNN_DATA_FLOAT));
+    size_t bytes = 0;
+    Check(mcdnnGetConvolutionForwardWorkspaceSize(
+        handle_.get(), x_.get(), w_.get(), conv_.get(), y_.get(), kAlgorithm,
+        &bytes));
+    if (bytes != 0)
+      throw std::runtime_error(
+          "Requested convolution algorithm unavailable without workspace");
   }
 
   void operator()(const Tensor input, const Tensor weight,
@@ -139,15 +152,15 @@ class Operator<Convolution, Device::Type::kMetax>
                   const std::vector<int64_t> dilation, const bool transposed,
                   const std::vector<int64_t> output_padding,
                   const int64_t groups, Tensor out) const override {
-    if (ConvolutionConfig::AlgorithmFrom(config_ptr_.get()) ==
-        ConvolutionConfig::Algorithm::Default) {
+    if (!handle_) {
       return Base::operator()(input, weight, bias, stride, padding, dilation,
                               transposed, output_padding, groups, out);
     }
-    if (!ImplicitPrecomp(input, weight, out, stride, padding, dilation, stream_,
-                         true))
-      throw std::runtime_error(
-          "Requested convolution algorithm unavailable without workspace");
+    Check(mcdnnSetStream(handle_.get(), static_cast<mcStream_t>(stream_)));
+    const float alpha = 1.f, beta = 0.f;
+    Check(mcdnnConvolutionForward(
+        handle_.get(), &alpha, x_.get(), input.data(), w_.get(), weight.data(),
+        conv_.get(), kAlgorithm, nullptr, 0, &beta, y_.get(), out.data()));
   }
 };
 }  // namespace infini::ops

@@ -180,3 +180,32 @@ def test_metax_convolution_layouts(device, batch, cin, cout, kernel, stride):
             torch.testing.assert_close(out, reference, rtol=0, atol=0)
             error = (out.float() - expected.float()).norm()
             assert error <= torch.finfo(x.dtype).eps * expected.float().norm()
+
+
+def test_metax_precomp_reuses_layout_across_buffers(device):
+    if device != "cuda" or not getattr(torch.version, "maca", None):
+        pytest.skip("requires MetaX")
+    # Hold both sets of buffers alive so a cached provider must rebind pointers.
+    options = dict(
+        device=device, dtype=torch.bfloat16, memory_format=torch.channels_last
+    )
+    x, y = [torch.empty((2, 64, 13, 17), **options).normal_() for _ in range(2)]
+    w = torch.empty((32, 64, 3, 3), **options).normal_()
+    out = torch.empty((2, 32, 13, 17), **options)
+    other = torch.empty_like(out)
+    for source, dest in ((x, out), (y, other)):
+        _convolution(
+            source,
+            w,
+            None,
+            (1, 1),
+            (1, 1),
+            (1, 1),
+            (0, 0),
+            1,
+            dest,
+            algorithm="implicit_precomp_gemm",
+        )
+    for source, dest in ((x, out), (y, other)):
+        reference = torch.nn.functional.conv2d(source, w, padding=1)
+        torch.testing.assert_close(dest, reference, rtol=0, atol=0)

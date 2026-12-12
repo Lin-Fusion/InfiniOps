@@ -198,3 +198,53 @@ def test_nvidia_dispatch_and_quick_gelu_compile(tmp_path, architecture):
             timeout=90,
         )
         assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "name", ["operator_policies", "metax_cast_clamp", "metax_unary"]
+)
+def test_operator_contracts(tmp_path, name):
+    compiler = os.environ.get("HOST_CXX") or shutil.which("c++")
+    prefix = os.environ.get("INFINI_OPS_INSTALL_PREFIX")
+    runtime = os.environ.get("INFINI_RT_ROOT") or prefix
+    if not compiler or not runtime:
+        pytest.skip("a host C++ compiler and installed InfiniRT are required")
+
+    cpp = runpy.run_path(str(ROOT / "tests/test_cpp_api.py"))
+    includes = [ROOT / "src", ROOT / "include", pathlib.Path(runtime) / "include"]
+    libraries = [cpp["_library_dir"]([pathlib.Path(runtime)], "libinfinirt.so")]
+    links = ["-linfinirt"]
+    if name.startswith("metax_"):
+        maca = os.environ.get("MACA_PATH")
+        if not maca or not prefix:
+            pytest.skip("installed MetaX InfiniOps and MACA_PATH are required")
+        includes = [
+            pathlib.Path(prefix) / "include",
+            pathlib.Path(maca) / "include",
+            includes[-1],
+        ]
+        libraries.extend(
+            [
+                cpp["_library_dir"]([pathlib.Path(prefix)], "libinfiniops.so"),
+                cpp["_library_dir"]([pathlib.Path(maca)], "libmcruntime.so"),
+            ]
+        )
+        links = ["-linfiniops", "-linfinirt", "-lmcruntime"]
+
+    binary = tmp_path / name
+    subprocess.run(
+        [
+            compiler,
+            "-std=c++17",
+            *(f"-I{path}" for path in includes),
+            str(ROOT / "tests/build_config" / f"{name}.cc"),
+            *(f"-L{path}" for path in libraries),
+            *links,
+            *(f"-Wl,-rpath,{path}" for path in libraries),
+            "-o",
+            str(binary),
+        ],
+        check=True,
+        timeout=90,
+    )
+    subprocess.run([str(binary)], check=True, timeout=60)
