@@ -23,8 +23,7 @@ class Operator<Cast, Device::Type::kMetax> : public Cast {
         !SupportedDtype(input.dtype()) || !SupportedDtype(out.dtype()))
       return false;
     std::size_t input_bytes = 0, out_bytes = 0;
-    if (!ContiguousBytes(input, &input_bytes) ||
-        !ContiguousBytes(out, &out_bytes) ||
+    if (!StorageBytes(input, &input_bytes) || !StorageBytes(out, &out_bytes) ||
         !ValidAddress(input, input_bytes) || !ValidAddress(out, out_bytes))
       return false;
     int current = -1;
@@ -38,7 +37,15 @@ class Operator<Cast, Device::Type::kMetax> : public Cast {
   }
 
   Operator(const Tensor input, Tensor out)
-      : Cast{Checked(input, out), out}, device_{input.device()} {}
+      : Cast{Checked(input, out), out}, device_{input.device()} {
+    if (!output_size_ || (input.IsContiguous() && out.IsContiguous())) return;
+    layout_.rank = input.ndim();
+    for (std::size_t d = 0; d < layout_.rank; ++d) {
+      layout_.shape[d] = input.size(d);
+      layout_.input[d] = input.stride(d);
+      layout_.output[d] = out.stride(d);
+    }
+  }
 
   void operator()(const Tensor input, Tensor out) const override {
     if (input.dtype() != input_dtype_ || out.dtype() != out_dtype_ ||
@@ -60,9 +67,16 @@ class Operator<Cast, Device::Type::kMetax> : public Cast {
           for (std::size_t first = 0; first < output_size_;) {
             const auto count = std::min(cap, output_size_ - first);
             const auto blocks = static_cast<unsigned>((count + 255) / 256);
-            metax_cast_detail::Convert<InT, OutT><<<blocks, 256, 0, stream>>>(
-                static_cast<const InT*>(input.data()),
-                static_cast<OutT*>(out.data()), first, count);
+            if (layout_.rank) {
+              metax_cast_detail::ConvertStrided<InT, OutT>
+                  <<<blocks, 256, 0, stream>>>(
+                      static_cast<const InT*>(input.data()),
+                      static_cast<OutT*>(out.data()), first, count, layout_);
+            } else {
+              metax_cast_detail::Convert<InT, OutT><<<blocks, 256, 0, stream>>>(
+                  static_cast<const InT*>(input.data()),
+                  static_cast<OutT*>(out.data()), first, count);
+            }
             const auto status = mcGetLastError();
             if (status != mcSuccess)
               throw std::runtime_error(
@@ -84,7 +98,7 @@ class Operator<Cast, Device::Type::kMetax> : public Cast {
     return type == DataType::kFloat32 ? 4u : 2u;
   }
 
-  static bool ContiguousBytes(const Tensor t, std::size_t* bytes) {
+  static bool StorageBytes(const Tensor t, std::size_t* bytes) {
     if (t.shape().size() != t.strides().size()) return false;
     bool empty = false;
     for (std::size_t axis = 0; axis < t.ndim(); ++axis) {
@@ -98,15 +112,19 @@ class Operator<Cast, Device::Type::kMetax> : public Cast {
     const auto limit =
         static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) /
         Width(t.dtype());
-    std::size_t count = 1;
+    if (!t.IsContiguous() && t.ndim() > metax_cast_detail::Layout::kMaxRank)
+      return false;
+    // Include padding in overlap checks. Reject overlapping rows and
+    // layouts that are not in monotonically increasing storage order.
+    std::size_t span = 1;
     for (std::size_t axis = t.ndim(); axis > 0; --axis) {
       const auto size = t.size(axis - 1);
-      if (size > 1 && t.stride(axis - 1) != static_cast<std::ptrdiff_t>(count))
-        return false;
-      if (size > limit / count) return false;
-      count *= size;
+      if (size <= 1) continue;
+      const auto stride = static_cast<std::size_t>(t.stride(axis - 1));
+      if (stride < span || size - 1 > (limit - span) / stride) return false;
+      span += (size - 1) * stride;
     }
-    *bytes = count * Width(t.dtype());
+    *bytes = span * Width(t.dtype());
     return true;
   }
 
@@ -130,6 +148,7 @@ class Operator<Cast, Device::Type::kMetax> : public Cast {
   }
 
   Device device_;
+  metax_cast_detail::Layout layout_{};
 };
 }  // namespace infini::ops
 #endif
