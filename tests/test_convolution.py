@@ -4,7 +4,6 @@ import torch
 
 from tests.utils import Payload, get_stream
 
-
 _TEST_CASES = (
     pytest.param((1, 2, 7), (4, 2, 3), 1, id="1d"),
     pytest.param((1, 2, 5, 6), (3, 2, 3, 3), 1, id="2d"),
@@ -76,6 +75,8 @@ def _convolution(
     output_padding,
     groups,
     out,
+    *,
+    eager=False,
 ):
     infini.ops.convolution(
         input,
@@ -89,6 +90,27 @@ def _convolution(
         groups,
         out,
         stream=get_stream(input.device),
+        eager=eager,
     )
 
     return out
+
+
+@pytest.mark.parametrize("height", [25, 400, 663])
+def test_channels_last_bfloat16_convolution(height, device):
+    if device != "cuda" or "MetaX" not in torch.cuda.get_device_name():
+        pytest.skip("Requires the MetaX BF16 convolution provider")
+
+    def nhwc(n, c, h, w):
+        return torch.randn(n, h, w, c, device=device, dtype=torch.bfloat16).permute(
+            0, 3, 1, 2
+        )
+
+    x = nhwc(1, 128, height, 64)
+    weight = nhwc(32, 128, 3, 3)
+    expected = torch.nn.functional.conv2d(x, weight, stride=2, padding=1)
+    out = torch.empty_like(expected, memory_format=torch.channels_last)
+    actual = _convolution(
+        x, weight, None, (2, 2), (1, 1), (1, 1), (0, 0), 1, out, eager=True
+    )
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
