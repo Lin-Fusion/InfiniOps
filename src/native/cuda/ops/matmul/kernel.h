@@ -55,7 +55,8 @@ struct Layout {
     std::size_t coordinate = 0;
 
     if (result_rank == 2 || other_rank > 1) {
-      coordinate = coordinates[batch_rank + result_rank - 1];
+      // Each block owns one output element. Its last axis is the RHS column.
+      coordinate = blockIdx.x % out_shape[out_rank - 1];
       offset += coordinate * other_strides[other_rank - 1];
       offset += contraction_index * other_strides[other_rank - 2];
     } else {
