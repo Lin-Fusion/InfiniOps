@@ -8,9 +8,19 @@ namespace infini::ops {
 
 template <>
 class Operator<Gemm, Device::Type::kMetax>
-    : public BlasGemm<Blas<Device::Type::kMetax>> {
+    : public BlasGemm<Blas<Device::Type::kMetax>, true> {
  public:
-  using BlasGemm<Blas<Device::Type::kMetax>>::BlasGemm;
+  using BlasGemm<Blas<Device::Type::kMetax>, true>::BlasGemm;
+  static bool supports(const Config& config, const Tensor a, const Tensor b,
+                       Tensor y) {
+    return GemmConfig::SupportsMetadata(config, a, b, y);
+  }
+  static bool supports(const Config& config, const Tensor a, const Tensor b,
+                       std::optional<Tensor>, std::optional<float>,
+                       std::optional<float>, std::optional<int>,
+                       std::optional<int>, Tensor y) {
+    return GemmConfig::SupportsMetadata(config, a, b, y);
+  }
 };
 
 }  // namespace infini::ops

@@ -10,7 +10,8 @@
 
 namespace infini::ops {
 
-template <typename Backend>
+template <typename Backend,
+          bool precision_aware = Backend::kDeviceType == Device::Type::kNvidia>
 class BlasGemm : public Gemm {
  public:
   BlasGemm(const Tensor a, const Tensor b, const std::optional<Tensor> c,
@@ -55,7 +56,7 @@ class BlasGemm : public Gemm {
     const void* beta_ptr{GetBetaPtr(beta_value, y.dtype())};
     auto compute_type =
         BlasUtils<Backend::kDeviceType>::GetComputeType(y.dtype());
-    if constexpr (Backend::kDeviceType == Device::Type::kNvidia) {
+    if constexpr (precision_aware) {
       compute_type = BlasUtils<Backend::kDeviceType>::GetComputeType(
           y.dtype(), fp32_precision(a, b, y));
     }
