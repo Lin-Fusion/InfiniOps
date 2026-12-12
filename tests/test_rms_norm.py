@@ -265,3 +265,18 @@ def _torch_rms_norm(input, weight, *, eps=1e-6, out=None):
         out = result
 
     return out
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("dim", [72, 128, 256, 512, 1152, 1536, 5376])
+def test_metax_bf16_rms_norm_eager(device, dim):
+    if device != "cuda" or not getattr(torch.version, "maca", None):
+        pytest.skip("requires MetaX")
+    generator = torch.Generator(device=device).manual_seed(123)
+    x = torch.randn(1024, dim, device=device, dtype=torch.bfloat16, generator=generator)
+    w = torch.randn(dim, device=device, dtype=torch.bfloat16, generator=generator)
+    out = torch.empty_like(x)
+    infini.ops.rms_norm(x, w, 1e-6, out, stream=get_stream(x.device), eager=True)
+    xf = x.float()
+    inv = torch.pow(xf.square().mean(-1, keepdim=True) + 1e-6, -0.5)
+    assert torch.equal(out, (xf * inv * w.float()).bfloat16())
