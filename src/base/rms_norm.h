@@ -10,7 +10,7 @@
 
 namespace infini::ops {
 
-class RmsNormConfig final : public Config {
+class RmsNormConfig : public Config {
  public:
   enum class Reduction { Default, StableFp32 };
   explicit RmsNormConfig(Reduction mode = Reduction::Default) : mode_(mode) {
@@ -112,8 +112,12 @@ struct CacheKeyBuilder<RmsNorm> {
   template <typename... Args>
   detail::CacheKey operator()(const Config& config, const Args&... args) const {
     const auto mode = RmsNormConfig::ReductionFrom(&config);
-    if (mode == RmsNormConfig::Reduction::Default)
+    if (mode == RmsNormConfig::Reduction::Default) {
+      if (config.requires_config_aware_provider())
+        throw std::invalid_argument(
+            "Expected RmsNormConfig for non-default policy");
       return detail::CacheKey::Build(config.implementation_index(), args...);
+    }
     return detail::CacheKey::Build(config.implementation_index(),
                                    static_cast<int>(mode), args...);
   }

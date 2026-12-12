@@ -11,7 +11,7 @@ namespace infini::ops {
 
 // Inference LayerNorm over the last dimension. The legacy Core training
 // intermediates are deliberately not part of this operator's outputs.
-class LayerNormConfig final : public Config {
+class LayerNormConfig : public Config {
  public:
   enum class Reduction { Default, Welford };
   explicit LayerNormConfig(Reduction mode = Reduction::Default) : mode_(mode) {
@@ -63,8 +63,12 @@ struct CacheKeyBuilder<LayerNorm> {
   template <typename... Args>
   detail::CacheKey operator()(const Config& config, const Args&... args) const {
     const auto mode = LayerNormConfig::ReductionFrom(&config);
-    if (mode == LayerNormConfig::Reduction::Default)
+    if (mode == LayerNormConfig::Reduction::Default) {
+      if (config.requires_config_aware_provider())
+        throw std::invalid_argument(
+            "Expected LayerNormConfig for non-default policy");
       return detail::CacheKey::Build(config.implementation_index(), args...);
+    }
     return detail::CacheKey::Build(config.implementation_index(),
                                    static_cast<int>(mode), args...);
   }

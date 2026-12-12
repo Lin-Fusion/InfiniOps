@@ -12,7 +12,7 @@
 
 namespace infini::ops {
 
-class ConvolutionConfig final : public Config {
+class ConvolutionConfig : public Config {
  public:
   enum class Algorithm { Default, ImplicitPrecompGemm };
   explicit ConvolutionConfig(Algorithm mode = Algorithm::Default)
@@ -105,8 +105,12 @@ struct CacheKeyBuilder<Convolution> {
   template <typename... Args>
   detail::CacheKey operator()(const Config& config, const Args&... args) const {
     const auto mode = ConvolutionConfig::AlgorithmFrom(&config);
-    if (mode == ConvolutionConfig::Algorithm::Default)
+    if (mode == ConvolutionConfig::Algorithm::Default) {
+      if (config.requires_config_aware_provider())
+        throw std::invalid_argument(
+            "Expected ConvolutionConfig for non-default policy");
       return detail::CacheKey::Build(config.implementation_index(), args...);
+    }
     return detail::CacheKey::Build(config.implementation_index(),
                                    static_cast<int>(mode), args...);
   }

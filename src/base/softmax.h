@@ -8,7 +8,7 @@
 
 namespace infini::ops {
 
-class SoftmaxConfig final : public Config {
+class SoftmaxConfig : public Config {
  public:
   enum class Precision { Default, Fp32Recompute };
   explicit SoftmaxConfig(Precision mode = Precision::Default) : mode_(mode) {
@@ -82,8 +82,12 @@ struct CacheKeyBuilder<Softmax> {
   template <typename... Args>
   detail::CacheKey operator()(const Config& config, const Args&... args) const {
     const auto mode = SoftmaxConfig::PrecisionFrom(&config);
-    if (mode == SoftmaxConfig::Precision::Default)
+    if (mode == SoftmaxConfig::Precision::Default) {
+      if (config.requires_config_aware_provider())
+        throw std::invalid_argument(
+            "Expected SoftmaxConfig for non-default policy");
       return detail::CacheKey::Build(config.implementation_index(), args...);
+    }
     return detail::CacheKey::Build(config.implementation_index(),
                                    static_cast<int>(mode), args...);
   }
