@@ -19,12 +19,15 @@ def _reference_precision(device):
     if device != "cuda" or not getattr(torch.version, "maca", None):
         yield
         return
-    previous = torch.backends.fp32_precision
+    previous = torch.backends.cudnn.conv.fp32_precision
+    matmul = torch.backends.cuda.matmul.fp32_precision
     try:
-        torch.backends.fp32_precision = "ieee"
+        torch.backends.cudnn.conv.fp32_precision = "ieee"
+        torch.backends.cuda.matmul.fp32_precision = "ieee"
         yield
     finally:
-        torch.backends.fp32_precision = previous
+        torch.backends.cudnn.conv.fp32_precision = previous
+        torch.backends.cuda.matmul.fp32_precision = matmul
 
 
 @pytest.mark.auto_act_and_assert
@@ -138,7 +141,14 @@ def test_channels_last_bfloat16_convolution(height, channels, device):
         out,
         algorithm="implicit_precomp_gemm",
     )
-    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    # A singleton channel also satisfies NCHW strides, so the reference may
+    # pick a different reduction order. Retain exact checks for unambiguous NHWC.
+    if channels == 1:
+        torch.testing.assert_close(
+            actual, expected, rtol=torch.finfo(x.dtype).eps, atol=1e-6
+        )
+    else:
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("batch,cin,cout", [(1, 3, 64), (2, 64, 128), (3, 128, 32)])
