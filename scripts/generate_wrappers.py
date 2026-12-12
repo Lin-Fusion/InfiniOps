@@ -631,6 +631,10 @@ def _is_data_type_spelling(spelling):
     return spelling.rsplit("::", maxsplit=1)[-1] == "DataType"
 
 
+# These operators include the eager preference in their C++ cache key.
+_EAGER_CONFIG_OPS = ("layer_norm", "rms_norm", "softmax", "convolution")
+
+
 def _generate_pybind11(operator):
     optional_tensor_params = _find_optional_tensor_params(operator.name)
     optional_non_tensor_params = _find_optional_non_tensor_params(operator.name)
@@ -847,7 +851,7 @@ def _generate_pybind11(operator):
             extra_params = ""
             extra_config_init = ""
             extra_pybind = ""
-            if op_name in {"layer_norm", "rms_norm", "softmax", "convolution"}:
+            if op_name in _EAGER_CONFIG_OPS:
                 extra_params = ", bool eager"
                 extra_pybind = ', py::arg("eager") = false'
                 config_decl = "EagerConfig config(eager)"

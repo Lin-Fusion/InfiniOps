@@ -1368,9 +1368,10 @@ def test_w4_public_api_selection_is_explicit(tmp_path):
         )
 
 
-@pytest.mark.parametrize("name", ["layer_norm", "rms_norm", "softmax", "convolution"])
+@pytest.mark.parametrize("name", _load_generator_module()._EAGER_CONFIG_OPS)
 def test_eager_config_is_opt_in(name):
     module = _load_generator_module()
+    assert "EagerCacheKeyBuilder" in module._find_base_header(name).read_text()
     binding = module._generate_pybind11(module._OperatorExtractor()(name))
     assert 'py::arg("eager") = false' in binding
     assert "EagerConfig config(eager);" in binding
