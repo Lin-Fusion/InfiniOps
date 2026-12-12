@@ -631,8 +631,21 @@ def _is_data_type_spelling(spelling):
     return spelling.rsplit("::", maxsplit=1)[-1] == "DataType"
 
 
-# These operators include the eager preference in their C++ cache key.
-_EAGER_CONFIG_OPS = ("layer_norm", "rms_norm", "softmax", "convolution")
+# Python keyword, accepted value and the corresponding C++ policy.
+_OPERATOR_POLICIES = {
+    "rms_norm": ("reduction", "stable_fp32", "RmsNormConfig::Reduction::StableFp32"),
+    "layer_norm": ("reduction", "welford", "LayerNormConfig::Reduction::Welford"),
+    "softmax": (
+        "precision",
+        "fp32_recompute",
+        "SoftmaxConfig::Precision::Fp32Recompute",
+    ),
+    "convolution": (
+        "algorithm",
+        "implicit_precomp_gemm",
+        "ConvolutionConfig::Algorithm::ImplicitPrecompGemm",
+    ),
+}
 
 
 def _generate_pybind11(operator):
@@ -851,15 +864,24 @@ def _generate_pybind11(operator):
             extra_params = ""
             extra_config_init = ""
             extra_pybind = ""
-            if op_name in _EAGER_CONFIG_OPS:
-                extra_params = ", bool eager"
-                extra_pybind = ', py::arg("eager") = false'
-                config_decl = "EagerConfig config(eager)"
+            if op_name in _OPERATOR_POLICIES:
+                keyword, value, policy = _OPERATOR_POLICIES[op_name]
+                config_type, enum_type, _ = policy.split("::")
+                extra_params = ", const std::string& policy"
+                extra_pybind = f', py::arg("{keyword}") = "default"'
+                config_decl = (
+                    f'if (policy != "default" && policy != "{value}") '
+                    f'throw std::invalid_argument("Invalid {op_name} {keyword}");\n'
+                    f'    {config_type} config(policy == "default" ? '
+                    f"{config_type}::{enum_type}::Default : {policy})"
+                )
             if supports_triton_config:
                 extra_params += ", std::optional<py::dict> config_dict"
                 extra_config_init = (
                     "    std::unique_ptr<Config> triton_config_ptr;\n"
                     "    if (config_dict.has_value()) {\n"
+                    "      if (config.requires_config_aware_provider())\n"
+                    '        throw std::invalid_argument("Cannot combine an operator policy with a Triton config");\n'
                     "      triton_config_ptr = "
                     "triton::jit::ConfigFromPyDict(*config_dict);\n"
                     "      if (!config.needs_implementation_resolution()) {\n"

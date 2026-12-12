@@ -1,13 +1,17 @@
 #ifndef INFINI_OPS_METAX_RMS_NORM_KERNEL_H_
 #define INFINI_OPS_METAX_RMS_NORM_KERNEL_H_
 
-#include "eager_config.h"
 #include "native/cuda/metax/caster.cuh"
 #include "native/cuda/metax/runtime_.h"
 #include "native/cuda/ops/rms_norm/kernel.h"
 
 namespace infini::ops {
 namespace metax_rms_detail {
+
+constexpr int kMaxThreads = 512;
+__host__ __device__ inline int VectorWidth(size_t width) {
+  return width % 4 == 0 ? 4 : 1;
+}
 
 // Match FP32 square, mean and normalization before applying the BF16 weight.
 template <class T>
@@ -17,8 +21,8 @@ __global__ void Normalize(const T* x, const T* w, T* y, size_t width, int lanes,
   x += row * width;
   y += row * width;
   const int lane = threadIdx.x;
-  const int vec = width >= 256 && width % 4 == 0 ? 4 : 1;
-  __shared__ float partial[512];
+  const int vec = VectorWidth(width);
+  __shared__ float partial[kMaxThreads];
   if (lane < lanes) {
     float acc = 0.f;
     for (size_t i = lane * vec; i < width; i += lanes * vec) {
@@ -61,29 +65,39 @@ class Operator<RmsNorm, Device::Type::kMetax>
  public:
   using Base::Base;
   using Base::operator();
+  using Base::supports;
+  static bool supports(const Config& config, Tensor input, Tensor weight,
+                       float eps, Tensor out) {
+    if (!config.requires_config_aware_provider())
+      return Base::supports(input, weight, eps, out);
+    return RmsNormConfig::ReductionFrom(&config) ==
+               RmsNormConfig::Reduction::StableFp32 &&
+           RmsNorm::Valid(input, weight, out) &&
+           input.dtype() == DataType::kBFloat16 &&
+           weight.dtype() == input.dtype() && input.IsContiguous() &&
+           weight.IsContiguous() && out.IsContiguous();
+  }
+  static bool supports(const Config& config, Tensor input, Tensor weight,
+                       Tensor out) {
+    return supports(config, input, weight, 1e-6f, out);
+  }
   void operator()(const Tensor input, const Tensor weight, float eps,
                   Tensor out) const override {
-    if (!EagerConfig::Requested(config_ptr_.get()) ||
-        input.dtype() != DataType::kBFloat16 ||
-        weight.dtype() != DataType::kBFloat16 || !input.IsContiguous() ||
-        !out.IsContiguous() || !weight.IsContiguous()) {
+    if (RmsNormConfig::ReductionFrom(config_ptr_.get()) ==
+        RmsNormConfig::Reduction::Default)
       return Base::operator()(input, weight, eps, out);
-    }
     if (!input.numel()) return;
-    // Narrow rows share the reduction budget across more output rows.
     const auto rows = input.numel() / dim_;
-    int lanes = 64;
-    if (dim_ < 512) {
-      if (rows >= 32)
-        lanes = 16;
-      else if (rows >= 16)
-        lanes = 32;
-    } else {
-      while (lanes < 512 && dim_ >= 8 * lanes && rows < 512 / lanes) lanes *= 2;
-    }
+    // A power-of-two number of waves covers one row. Keep the tree
+    // independent of the number of rows, including single-token calls.
+    constexpr int wave = 64;
+    int lanes = wave;
+    while (lanes < metax_rms_detail::kMaxThreads &&
+           lanes * metax_rms_detail::VectorWidth(dim_) < dim_)
+      lanes *= 2;
     using T = __maca_bfloat16;
     metax_rms_detail::Normalize<T>
-        <<<rows, std::max(lanes, 128), 0, static_cast<mcStream_t>(stream_)>>>(
+        <<<rows, lanes, 0, static_cast<mcStream_t>(stream_)>>>(
             static_cast<const T*>(input.data()),
             static_cast<const T*>(weight.data()), static_cast<T*>(out.data()),
             dim_, lanes, 1.f / static_cast<float>(dim_), eps);

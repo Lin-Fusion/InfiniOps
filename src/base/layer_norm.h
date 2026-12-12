@@ -3,14 +3,36 @@
 
 #include <functional>
 #include <optional>
+#include <stdexcept>
 
-#include "eager_config.h"
 #include "operator.h"
 
 namespace infini::ops {
 
 // Inference LayerNorm over the last dimension. The legacy Core training
 // intermediates are deliberately not part of this operator's outputs.
+class LayerNormConfig final : public Config {
+ public:
+  enum class Reduction { Default, Welford };
+  explicit LayerNormConfig(Reduction mode = Reduction::Default) : mode_(mode) {
+    if (mode != Reduction::Default && mode != Reduction::Welford)
+      throw std::invalid_argument("Invalid LayerNorm reduction");
+  }
+  std::unique_ptr<Config> Clone() const override {
+    return std::make_unique<LayerNormConfig>(*this);
+  }
+  bool requires_config_aware_provider() const override {
+    return mode_ != Reduction::Default;
+  }
+  static Reduction ReductionFrom(const Config* config) {
+    const auto* typed = dynamic_cast<const LayerNormConfig*>(config);
+    return typed ? typed->mode_ : Reduction::Default;
+  }
+
+ private:
+  Reduction mode_;
+};
+
 class LayerNorm : public Operator<LayerNorm> {
  public:
   static constexpr bool kAutomaticDefault = true;
@@ -37,7 +59,16 @@ class LayerNorm : public Operator<LayerNorm> {
 };
 
 template <>
-struct CacheKeyBuilder<LayerNorm> : EagerCacheKeyBuilder {};
+struct CacheKeyBuilder<LayerNorm> {
+  template <typename... Args>
+  detail::CacheKey operator()(const Config& config, const Args&... args) const {
+    const auto mode = LayerNormConfig::ReductionFrom(&config);
+    if (mode == LayerNormConfig::Reduction::Default)
+      return detail::CacheKey::Build(config.implementation_index(), args...);
+    return detail::CacheKey::Build(config.implementation_index(),
+                                   static_cast<int>(mode), args...);
+  }
+};
 
 }  // namespace infini::ops
 

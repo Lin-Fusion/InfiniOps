@@ -5,12 +5,35 @@
 #include <cassert>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 #include "common/op_utils/conv.h"
-#include "eager_config.h"
 
 namespace infini::ops {
+
+class ConvolutionConfig final : public Config {
+ public:
+  enum class Algorithm { Default, ImplicitPrecompGemm };
+  explicit ConvolutionConfig(Algorithm mode = Algorithm::Default)
+      : mode_(mode) {
+    if (mode != Algorithm::Default && mode != Algorithm::ImplicitPrecompGemm)
+      throw std::invalid_argument("Invalid Convolution algorithm");
+  }
+  std::unique_ptr<Config> Clone() const override {
+    return std::make_unique<ConvolutionConfig>(*this);
+  }
+  bool requires_config_aware_provider() const override {
+    return mode_ != Algorithm::Default;
+  }
+  static Algorithm AlgorithmFrom(const Config* config) {
+    const auto* typed = dynamic_cast<const ConvolutionConfig*>(config);
+    return typed ? typed->mode_ : Algorithm::Default;
+  }
+
+ private:
+  Algorithm mode_;
+};
 
 class Convolution : public Operator<Convolution> {
  public:
@@ -78,7 +101,16 @@ class Convolution : public Operator<Convolution> {
 };
 
 template <>
-struct CacheKeyBuilder<Convolution> : EagerCacheKeyBuilder {};
+struct CacheKeyBuilder<Convolution> {
+  template <typename... Args>
+  detail::CacheKey operator()(const Config& config, const Args&... args) const {
+    const auto mode = ConvolutionConfig::AlgorithmFrom(&config);
+    if (mode == ConvolutionConfig::Algorithm::Default)
+      return detail::CacheKey::Build(config.implementation_index(), args...);
+    return detail::CacheKey::Build(config.implementation_index(),
+                                   static_cast<int>(mode), args...);
+  }
+};
 
 }  // namespace infini::ops
 

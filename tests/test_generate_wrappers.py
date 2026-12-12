@@ -1368,10 +1368,14 @@ def test_w4_public_api_selection_is_explicit(tmp_path):
         )
 
 
-@pytest.mark.parametrize("name", _load_generator_module()._EAGER_CONFIG_OPS)
-def test_eager_config_is_opt_in(name):
+@pytest.mark.parametrize("name", _load_generator_module()._OPERATOR_POLICIES)
+def test_operator_policy_is_opt_in(name):
     module = _load_generator_module()
-    assert "EagerCacheKeyBuilder" in module._find_base_header(name).read_text()
+    keyword, value, policy = module._OPERATOR_POLICIES[name]
     binding = module._generate_pybind11(module._OperatorExtractor()(name))
-    assert 'py::arg("eager") = false' in binding
-    assert "EagerConfig config(eager);" in binding
+    assert f'py::arg("{keyword}") = "default"' in binding
+    assert f'policy != "{value}"' in binding
+    assert policy in binding
+    assert (
+        "requires_config_aware_provider" in module._find_base_header(name).read_text()
+    )

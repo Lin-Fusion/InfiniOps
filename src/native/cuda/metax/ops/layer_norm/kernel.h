@@ -3,7 +3,6 @@
 
 #include <utility>
 
-#include "eager_config.h"
 #include "native/cuda/metax/caster.cuh"
 #include "native/cuda/metax/runtime_.h"
 #include "native/cuda/ops/layer_norm/kernel.h"
@@ -34,15 +33,19 @@ __global__ void MetaxWelfordKernel(const T* input, const T* weight,
   };
 
   {
-    // Parallel Welford. Each lane owns an equal-sized group of channels.
+    // Merge Welford states using their actual sample counts, including
+    // partial groups and empty lanes when the row is shorter than a wave.
+    __shared__ std::size_t counts[block_size];
     __shared__ float means[block_size];
     __shared__ float moments[block_size];
     const unsigned lane = threadIdx.x;
-    const unsigned width = layout.dim / block_size;
+    const auto start = lane * layout.dim / block_size;
+    const auto width = (lane + 1) * layout.dim / block_size - start;
+    counts[lane] = width;
     float avg = 0.0f;
     float m2 = 0.0f;
     for (unsigned i = 0; i < width; ++i) {
-      const float x = load(lane * width + i);
+      const float x = load(start + i);
       const float delta = x - avg;
       avg += delta * (1.0f / (i + 1));
       m2 += delta * (x - avg);
@@ -50,21 +53,22 @@ __global__ void MetaxWelfordKernel(const T* input, const T* weight,
     means[lane] = avg;
     moments[lane] = m2;
     __syncthreads();
-    float count = width;
     for (unsigned offset = block_size / 2; offset; offset >>= 1) {
-      if (lane < offset) {
+      if (lane < offset && counts[lane + offset]) {
+        const auto a = counts[lane];
+        const auto b = counts[lane + offset];
         const float other = means[lane + offset];
         const float delta = means[lane] - other;
-        means[lane] = other + delta * 0.5f;
-        moments[lane] = moments[lane + offset] + moments[lane] +
-                        delta * delta * count * 0.5f;
+        const float ratio = static_cast<float>(a) / (a + b);
+        means[lane] = other + delta * ratio;
+        moments[lane] += moments[lane + offset] + delta * delta * ratio * b;
+        counts[lane] = a + b;
       }
-      count *= 2;
       __syncthreads();
     }
     if (!lane) {
       mean = means[0];
-      inv_std = rsqrtf(moments[0] / count + eps);
+      inv_std = rsqrtf(moments[0] / layout.dim + eps);
     }
     __syncthreads();
   }
@@ -87,13 +91,20 @@ class Operator<LayerNorm, Device::Type::kMetax, 0>
  public:
   using Base = CudaLayerNorm<Runtime<Device::Type::kMetax>>;
   using Base::Base;
+  using Base::supports;
+  static bool supports(const Config& config, Tensor input, Tensor weight,
+                       std::optional<Tensor> bias, float eps, Tensor out) {
+    return (!config.requires_config_aware_provider() ||
+            (LayerNormConfig::ReductionFrom(&config) ==
+                 LayerNormConfig::Reduction::Welford &&
+             input.dtype() == DataType::kBFloat16)) &&
+           Base::supports(input, weight, bias, eps, out);
+  }
   void operator()(const Tensor input, const Tensor weight,
                   const std::optional<Tensor> bias, float eps,
                   Tensor out) const override {
-    const auto width = input_meta_.size(-1);
-    if (!EagerConfig::Requested(config_ptr_.get()) ||
-        input_meta_.dtype() != DataType::kBFloat16 || width < 64 ||
-        width > 512 || (width & (width - 1))) {
+    if (LayerNormConfig::ReductionFrom(config_ptr_.get()) ==
+        LayerNormConfig::Reduction::Default) {
       return Base::operator()(input, weight, bias, eps, out);
     }
     if (!std::equal_to<Tensor>{}(input, input_meta_) ||

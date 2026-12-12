@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstdint>
 
-#include "eager_config.h"
 #include "native/cuda/metax/caster.cuh"
 #include "native/cuda/metax/runtime_.h"
 #include "native/cuda/ops/softmax/kernel.h"
@@ -16,8 +15,14 @@ constexpr unsigned int kWaveSize = 64;
 constexpr unsigned kThreads = 512;
 constexpr unsigned kVector = 4;
 
-// Keep the FP32 numerator through normalization. The reduction order is
-// independent of trailing masked keys removed from a packed attention row.
+// One vector per thread fills a block. Short or strided rows use the
+// generic reduction with the same single-rounding contract.
+inline bool UseWideRows(Tensor input, Tensor out, int64_t axis) {
+  return input.dtype() == DataType::kBFloat16 && input.numel() &&
+         axis + 1 == static_cast<int64_t>(input.ndim()) &&
+         input.size(-1) >= kThreads * kVector && input.IsContiguous() &&
+         out.IsContiguous();
+}
 __global__ void WideRows(const BF16* input, BF16* out, size_t rows,
                          size_t width) {
   const size_t row = blockIdx.x + size_t(blockIdx.y) * gridDim.x;
@@ -68,21 +73,27 @@ class Operator<Softmax, Device::Type::kMetax>
  public:
   using Base = CudaSoftmax<Runtime<Device::Type::kMetax>>;
   using Base::Base;
+  static bool supports(const Config& config, Tensor input, int64_t dim,
+                       std::optional<DataType> dtype, Tensor out) {
+    if (!config.requires_config_aware_provider()) return true;
+    const auto rank = static_cast<int64_t>(input.ndim());
+    return SoftmaxConfig::PrecisionFrom(&config) ==
+               SoftmaxConfig::Precision::Fp32Recompute &&
+           (input.dtype() == DataType::kBFloat16 ||
+            input.dtype() == DataType::kFloat16) &&
+           dim >= -rank && dim < rank && input.device() == out.device() &&
+           input.shape() == out.shape() && input.dtype() == out.dtype() &&
+           (!dtype || *dtype == out.dtype()) && !out.HasBroadcastDim();
+  }
 
   void operator()(const Tensor input, const int64_t dim,
                   const std::optional<DataType> dtype,
                   Tensor out) const override {
     using namespace metax_softmax_detail;
-    if (!EagerConfig::Requested(config_ptr_.get()) ||
-        (input_type_ != DataType::kBFloat16 &&
-         input_type_ != DataType::kFloat16))
+    if (SoftmaxConfig::PrecisionFrom(config_ptr_.get()) ==
+        SoftmaxConfig::Precision::Default)
       return Base::operator()(input, dim, dtype, out);
-    if (input_type_ != DataType::kBFloat16 ||
-        dim_ + 1 != static_cast<int64_t>(ndim_) ||
-        dim_size_ < kThreads * kVector || !input.IsContiguous() ||
-        !out.IsContiguous() || !row_count_) {
-      return Base::Launch<true>(input, out);
-    }
+    if (!UseWideRows(input, out, dim_)) return Base::Launch<true>(input, out);
     const unsigned gx = std::min<size_t>(row_count_, 65535);
     const unsigned gy = utils::CeilDiv(row_count_, size_t(gx));
     WideRows<<<dim3(gx, gy), kThreads, 0, static_cast<mcStream_t>(stream_)>>>(

@@ -2,11 +2,33 @@
 #define INFINI_OPS_BASE_SOFTMAX_H_
 
 #include <optional>
+#include <stdexcept>
 
-#include "eager_config.h"
 #include "operator.h"
 
 namespace infini::ops {
+
+class SoftmaxConfig final : public Config {
+ public:
+  enum class Precision { Default, Fp32Recompute };
+  explicit SoftmaxConfig(Precision mode = Precision::Default) : mode_(mode) {
+    if (mode != Precision::Default && mode != Precision::Fp32Recompute)
+      throw std::invalid_argument("Invalid Softmax precision");
+  }
+  std::unique_ptr<Config> Clone() const override {
+    return std::make_unique<SoftmaxConfig>(*this);
+  }
+  bool requires_config_aware_provider() const override {
+    return mode_ != Precision::Default;
+  }
+  static Precision PrecisionFrom(const Config* config) {
+    const auto* typed = dynamic_cast<const SoftmaxConfig*>(config);
+    return typed ? typed->mode_ : Precision::Default;
+  }
+
+ private:
+  Precision mode_;
+};
 
 class Softmax : public Operator<Softmax> {
  public:
@@ -56,7 +78,16 @@ class Softmax : public Operator<Softmax> {
 };
 
 template <>
-struct CacheKeyBuilder<Softmax> : EagerCacheKeyBuilder {};
+struct CacheKeyBuilder<Softmax> {
+  template <typename... Args>
+  detail::CacheKey operator()(const Config& config, const Args&... args) const {
+    const auto mode = SoftmaxConfig::PrecisionFrom(&config);
+    if (mode == SoftmaxConfig::Precision::Default)
+      return detail::CacheKey::Build(config.implementation_index(), args...);
+    return detail::CacheKey::Build(config.implementation_index(),
+                                   static_cast<int>(mode), args...);
+  }
+};
 
 }  // namespace infini::ops
 

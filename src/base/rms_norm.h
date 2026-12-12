@@ -2,13 +2,35 @@
 #define INFINI_OPS_BASE_RMS_NORM_H_
 
 #include <cstddef>
+#include <stdexcept>
 #include <vector>
 
-#include "eager_config.h"
 #include "operator.h"
 #include "tensor.h"
 
 namespace infini::ops {
+
+class RmsNormConfig final : public Config {
+ public:
+  enum class Reduction { Default, StableFp32 };
+  explicit RmsNormConfig(Reduction mode = Reduction::Default) : mode_(mode) {
+    if (mode != Reduction::Default && mode != Reduction::StableFp32)
+      throw std::invalid_argument("Invalid RmsNorm reduction");
+  }
+  std::unique_ptr<Config> Clone() const override {
+    return std::make_unique<RmsNormConfig>(*this);
+  }
+  bool requires_config_aware_provider() const override {
+    return mode_ != Reduction::Default;
+  }
+  static Reduction ReductionFrom(const Config* config) {
+    const auto* typed = dynamic_cast<const RmsNormConfig*>(config);
+    return typed ? typed->mode_ : Reduction::Default;
+  }
+
+ private:
+  Reduction mode_;
+};
 
 class RmsNorm : public Operator<RmsNorm> {
  public:
@@ -86,7 +108,16 @@ class RmsNorm : public Operator<RmsNorm> {
 };
 
 template <>
-struct CacheKeyBuilder<RmsNorm> : EagerCacheKeyBuilder {};
+struct CacheKeyBuilder<RmsNorm> {
+  template <typename... Args>
+  detail::CacheKey operator()(const Config& config, const Args&... args) const {
+    const auto mode = RmsNormConfig::ReductionFrom(&config);
+    if (mode == RmsNormConfig::Reduction::Default)
+      return detail::CacheKey::Build(config.implementation_index(), args...);
+    return detail::CacheKey::Build(config.implementation_index(),
+                                   static_cast<int>(mode), args...);
+  }
+};
 
 }  // namespace infini::ops
 
