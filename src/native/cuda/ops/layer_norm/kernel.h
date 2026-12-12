@@ -243,8 +243,24 @@ class CudaLayerNorm : public LayerNorm {
   void LaunchKernel(const Tensor input, const Tensor weight,
                     const std::optional<Tensor> bias, Tensor out,
                     typename Backend::Stream stream) const {
-    CudaLayerNormKernel<256, Backend::kDeviceType, T>
-        <<<static_cast<unsigned>(rows_), 256, 0, stream>>>(
+    // A full MetaX wave can combine equal groups of up to eight BF16
+    // values per lane without handling partial reductions.
+    if constexpr (Backend::kDeviceType == Device::Type::kMetax &&
+                  IsBFloat16<Backend::kDeviceType, T>) {
+      if (layout_.dim >= 64 && layout_.dim <= 512 &&
+          (layout_.dim & (layout_.dim - 1)) == 0) {
+        return LaunchBlock<T, 64>(input, weight, bias, out, stream);
+      }
+    }
+    LaunchBlock<T, 256>(input, weight, bias, out, stream);
+  }
+
+  template <typename T, unsigned int threads>
+  void LaunchBlock(const Tensor input, const Tensor weight,
+                   const std::optional<Tensor> bias, Tensor out,
+                   typename Backend::Stream stream) const {
+    CudaLayerNormKernel<threads, Backend::kDeviceType, T>
+        <<<static_cast<unsigned>(rows_), threads, 0, stream>>>(
             static_cast<const T*>(input.data()),
             static_cast<const T*>(weight.data()),
             bias ? static_cast<const T*>(bias->data()) : nullptr,

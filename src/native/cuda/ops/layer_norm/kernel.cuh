@@ -33,8 +33,6 @@ __global__ void CudaLayerNormKernel(const T* input, const T* weight,
     out_offset += coordinate * layout.out_strides[axis];
   }
 
-  using Reduce = cub::BlockReduce<float, block_size>;
-  __shared__ typename Reduce::TempStorage reduce_storage;
   __shared__ float mean;
   __shared__ float inv_std;
 
@@ -43,24 +41,62 @@ __global__ void CudaLayerNormKernel(const T* input, const T* weight,
         input[input_offset + index * layout.input_strides[layout.rank - 1]]);
   };
 
-  float partial = 0.0f;
-  for (std::size_t d = threadIdx.x; d < layout.dim; d += block_size) {
-    partial += load(d);
-  }
-  const float sum = Reduce(reduce_storage).Sum(partial);
-  if (threadIdx.x == 0) mean = sum / static_cast<float>(layout.dim);
-  __syncthreads();
+  if constexpr (block_size == 64) {
+    // Parallel Welford. Each lane owns an equal-sized group of channels.
+    __shared__ float means[block_size];
+    __shared__ float moments[block_size];
+    const unsigned lane = threadIdx.x;
+    const unsigned width = layout.dim / block_size;
+    float avg = 0.0f;
+    float m2 = 0.0f;
+    for (unsigned i = 0; i < width; ++i) {
+      const float x = load(lane * width + i);
+      const float delta = x - avg;
+      avg += delta * (1.0f / (i + 1));
+      m2 += delta * (x - avg);
+    }
+    means[lane] = avg;
+    moments[lane] = m2;
+    __syncthreads();
+    float count = width;
+    for (unsigned offset = block_size / 2; offset; offset >>= 1) {
+      if (lane < offset) {
+        const float other = means[lane + offset];
+        const float delta = means[lane] - other;
+        means[lane] = other + delta * 0.5f;
+        moments[lane] = moments[lane + offset] + moments[lane] +
+                        delta * delta * count * 0.5f;
+      }
+      count *= 2;
+      __syncthreads();
+    }
+    if (!lane) {
+      mean = means[0];
+      inv_std = rsqrtf(moments[0] / count + eps);
+    }
+    __syncthreads();
+  } else {
+    using Reduce = cub::BlockReduce<float, block_size>;
+    __shared__ typename Reduce::TempStorage reduce_storage;
+    float partial = 0.0f;
+    for (std::size_t d = threadIdx.x; d < layout.dim; d += block_size) {
+      partial += load(d);
+    }
+    const float sum = Reduce(reduce_storage).Sum(partial);
+    if (threadIdx.x == 0) mean = sum / static_cast<float>(layout.dim);
+    __syncthreads();
 
-  partial = 0.0f;
-  for (std::size_t d = threadIdx.x; d < layout.dim; d += block_size) {
-    const float centered = load(d) - mean;
-    partial += centered * centered;
+    partial = 0.0f;
+    for (std::size_t d = threadIdx.x; d < layout.dim; d += block_size) {
+      const float centered = load(d) - mean;
+      partial += centered * centered;
+    }
+    const float variance_sum = Reduce(reduce_storage).Sum(partial);
+    if (threadIdx.x == 0) {
+      inv_std = rsqrtf(variance_sum / static_cast<float>(layout.dim) + eps);
+    }
+    __syncthreads();
   }
-  const float variance_sum = Reduce(reduce_storage).Sum(partial);
-  if (threadIdx.x == 0) {
-    inv_std = rsqrtf(variance_sum / static_cast<float>(layout.dim) + eps);
-  }
-  __syncthreads();
 
   for (std::size_t d = threadIdx.x; d < layout.dim; d += block_size) {
     const float scale = Caster<device_type>::template Cast<float>(
