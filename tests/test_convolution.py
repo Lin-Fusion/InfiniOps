@@ -93,8 +93,6 @@ def _convolution(
     output_padding,
     groups,
     out,
-    *,
-    algorithm="default",
 ):
     infini.ops.convolution(
         input,
@@ -108,7 +106,6 @@ def _convolution(
         groups,
         out,
         stream=get_stream(input.device),
-        algorithm=algorithm,
     )
 
     return out
@@ -139,7 +136,6 @@ def test_channels_last_bfloat16_convolution(height, channels, device):
         (0, 0),
         1,
         out,
-        algorithm="implicit_precomp_gemm",
     )
     # A singleton channel also satisfies NCHW strides, so the reference may
     # pick a different reduction order. Retain exact checks for unambiguous NHWC.
@@ -168,14 +164,11 @@ def test_metax_convolution_layouts(device, batch, cin, cout, kernel, stride):
         out = torch.empty_like(expected, memory_format=layout)
         args = (a, b, None, (stride,) * 2, (pad,) * 2, (1, 1), (0, 0), 1, out)
         _convolution(*args)
-        torch.testing.assert_close(out, expected, rtol=0.016, atol=0.005)
         if layout == torch.contiguous_format:
-            with pytest.raises((ValueError, RuntimeError)):
-                _convolution(*args, algorithm="implicit_precomp_gemm")
+            torch.testing.assert_close(out, expected, rtol=0.016, atol=0.005)
         else:
-            _convolution(*args, algorithm="implicit_precomp_gemm")
             # MCDNN can split the channel reduction into BF16 partial sums.
-            # Compare the requested algorithm with the same BF16 device layout.
+            # Compare the channels-last result with the same BF16 device layout.
             reference = torch.nn.functional.conv2d(a, b, stride=stride, padding=pad)
             torch.testing.assert_close(out, reference, rtol=0, atol=0)
             error = (out.float() - expected.float()).norm()
@@ -204,7 +197,6 @@ def test_metax_precomp_reuses_layout_across_buffers(device):
             (0, 0),
             1,
             dest,
-            algorithm="implicit_precomp_gemm",
         )
     for source, dest in ((x, out), (y, other)):
         reference = torch.nn.functional.conv2d(source, w, padding=1)

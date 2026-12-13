@@ -634,16 +634,10 @@ def _is_data_type_spelling(spelling):
 # Python keyword, accepted value and the corresponding C++ policy.
 _OPERATOR_POLICIES = {
     "rms_norm": ("reduction", "stable_fp32", "RmsNormConfig::Reduction::StableFp32"),
-    "layer_norm": ("reduction", "welford", "LayerNormConfig::Reduction::Welford"),
     "softmax": (
         "precision",
         "fp32_recompute",
         "SoftmaxConfig::Precision::Fp32Recompute",
-    ),
-    "convolution": (
-        "algorithm",
-        "implicit_precomp_gemm",
-        "ConvolutionConfig::Algorithm::ImplicitPrecompGemm",
     ),
 }
 

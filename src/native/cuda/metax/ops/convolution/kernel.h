@@ -73,21 +73,14 @@ class Operator<Convolution, Device::Type::kMetax>
   Descriptor<mcdnnConvolutionDescriptor_t, mcdnnDestroyConvolutionDescriptor>
       conv_{nullptr, mcdnnDestroyConvolutionDescriptor};
 
- public:
-  using Base::Base;
-  using Base::operator();
-
-  static bool supports(const Config& config, Tensor input, Tensor weight,
-                       std::optional<Tensor> bias,
-                       const std::vector<int64_t>& stride,
-                       const std::vector<int64_t>& padding,
-                       const std::vector<int64_t>& dilation, bool transposed,
-                       const std::vector<int64_t>& output_padding,
-                       int64_t groups, Tensor out) {
-    if (!config.requires_config_aware_provider()) return true;
-    if (ConvolutionConfig::AlgorithmFrom(&config) !=
-            ConvolutionConfig::Algorithm::ImplicitPrecompGemm ||
-        bias || groups != 1 || transposed || !PackedNHWC(input) ||
+  static bool CanUseMcdnn(const Tensor& input, const Tensor& weight,
+                          std::optional<Tensor> bias,
+                          const std::vector<int64_t>& stride,
+                          const std::vector<int64_t>& padding,
+                          const std::vector<int64_t>& dilation, bool transposed,
+                          const std::vector<int64_t>& output_padding,
+                          int64_t groups, Tensor out) {
+    if (bias || groups != 1 || transposed || !PackedNHWC(input) ||
         !PackedNHWC(weight) || !PackedNHWC(out) ||
         (input.IsContiguous() && out.IsContiguous()) ||
         input.device() != weight.device() || input.device() != out.device() ||
@@ -111,17 +104,21 @@ class Operator<Convolution, Device::Type::kMetax>
     return true;
   }
 
-  Operator(const Config& config, Tensor input, Tensor weight,
-           std::optional<Tensor> bias, const std::vector<int64_t>& stride,
+ public:
+  using Base::operator();
+
+  Operator(Tensor input, Tensor weight, std::optional<Tensor> bias,
+           const std::vector<int64_t>& stride,
            const std::vector<int64_t>& padding,
            const std::vector<int64_t>& dilation, bool transposed,
            const std::vector<int64_t>& output_padding, int64_t groups,
            Tensor out)
       : Base(input, weight, bias, stride, padding, dilation, transposed,
              output_padding, groups, out) {
-    if (!config.requires_config_aware_provider()) return;
+    if (!CanUseMcdnn(input, weight, bias, stride, padding, dilation, transposed,
+                     output_padding, groups, out))
+      return;
 
-    // CanMake only checks metadata. Vendor failures during Make are fatal.
     handle_ = MakeDescriptor<mcdnnHandle_t, mcdnnCreate, mcdnnDestroy>();
     x_ = TensorDescriptor(input);
     y_ = TensorDescriptor(out);
@@ -138,12 +135,15 @@ class Operator<Convolution, Device::Type::kMetax>
         conv_.get(), padding[0], padding[1], stride[0], stride[1], dilation[0],
         dilation[1], MCDNN_CROSS_CORRELATION, MCDNN_DATA_FLOAT));
     size_t bytes = 0;
-    Check(mcdnnGetConvolutionForwardWorkspaceSize(
+    const auto status = mcdnnGetConvolutionForwardWorkspaceSize(
         handle_.get(), x_.get(), w_.get(), conv_.get(), y_.get(), kAlgorithm,
-        &bytes));
-    if (bytes != 0)
-      throw std::runtime_error(
-          "Requested convolution algorithm unavailable without workspace");
+        &bytes);
+    if (status == MCDNN_STATUS_NOT_SUPPORTED || bytes != 0) {
+      // The generic strided device kernel needs no workspace.
+      handle_.reset();
+      return;
+    }
+    Check(status);
   }
 
   void operator()(const Tensor input, const Tensor weight,

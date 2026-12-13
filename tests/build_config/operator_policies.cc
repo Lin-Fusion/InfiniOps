@@ -2,8 +2,6 @@
 #include <functional>
 #include <stdexcept>
 
-#include "base/convolution.h"
-#include "base/layer_norm.h"
 #include "base/rms_norm.h"
 #include "base/softmax.h"
 
@@ -47,8 +45,5 @@ void CheckPolicy(Mode mode) {
 
 int main() {
   CheckPolicy<RmsNorm, RmsNormConfig>(RmsNormConfig::Reduction::StableFp32);
-  CheckPolicy<LayerNorm, LayerNormConfig>(LayerNormConfig::Reduction::Welford);
   CheckPolicy<Softmax, SoftmaxConfig>(SoftmaxConfig::Precision::Fp32Recompute);
-  CheckPolicy<Convolution, ConvolutionConfig>(
-      ConvolutionConfig::Algorithm::ImplicitPrecompGemm);
 }

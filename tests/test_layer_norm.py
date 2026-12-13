@@ -8,15 +8,9 @@ from tests.utils import get_stream
 @pytest.mark.parametrize("width", (63, 64, 128, 256, 512, 513))
 @pytest.mark.parametrize("inplace", (False, True))
 @pytest.mark.parametrize("with_bias", (False, True))
-@pytest.mark.parametrize("reduction", ("default", "welford"))
-def test_layer_norm_bfloat16(
-    reduction, width, inplace, with_bias, device, implementation_index
-):
+def test_layer_norm_bfloat16(width, inplace, with_bias, device, implementation_index):
     if device != "cuda":
         pytest.skip("requires a CUDA-family backend")
-
-    if reduction == "welford" and not getattr(torch.version, "maca", None):
-        pytest.skip("requires MetaX Welford provider")
 
     def values(*shape):
         return torch.randn(*shape, device=device, dtype=torch.bfloat16)
@@ -36,7 +30,6 @@ def test_layer_norm_bfloat16(
         out,
         stream=get_stream(x.device),
         implementation_index=implementation_index,
-        reduction=reduction,
     )
     torch.testing.assert_close(out, expected, rtol=0.016, atol=0.005)
 
@@ -60,7 +53,6 @@ def test_welford_partial_groups(width, rows, device):
             1e-6,
             out,
             stream=get_stream(data.device),
-            reduction="welford",
         )
         return out
 

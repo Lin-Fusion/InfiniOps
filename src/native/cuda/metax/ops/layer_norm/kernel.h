@@ -89,20 +89,10 @@ class Operator<LayerNorm, Device::Type::kMetax, 0>
  public:
   using Base = CudaLayerNorm<Runtime<Device::Type::kMetax>>;
   using Base::Base;
-  using Base::supports;
-  static bool supports(const Config& config, Tensor input, Tensor weight,
-                       std::optional<Tensor> bias, float eps, Tensor out) {
-    return (!config.requires_config_aware_provider() ||
-            (LayerNormConfig::ReductionFrom(&config) ==
-                 LayerNormConfig::Reduction::Welford &&
-             input.dtype() == DataType::kBFloat16)) &&
-           Base::supports(input, weight, bias, eps, out);
-  }
   void operator()(const Tensor input, const Tensor weight,
                   const std::optional<Tensor> bias, float eps,
                   Tensor out) const override {
-    if (LayerNormConfig::ReductionFrom(config_ptr_.get()) ==
-        LayerNormConfig::Reduction::Default) {
+    if (input.dtype() != DataType::kBFloat16) {
       return Base::operator()(input, weight, bias, eps, out);
     }
     ValidateCall(input, weight, bias, eps, out);
